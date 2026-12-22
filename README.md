@@ -121,3 +121,7 @@ python try_tests.py hours   # or unknown, nosearch, metro, same
 - Income is an estimate before fuel, fees and tax. Three identical requests gave totals about 7% apart.
 - Demand scores are Claude's judgment. Links are checked to be real search results, but not that the page supports the claim.
 - Schedules are deleted after about 14 days.
+
+## License
+
+[MIT](LICENSE)
