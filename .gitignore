@@ -1,0 +1,21 @@
+# Build output
+.aws-sam/
+target/
+__pycache__/
+*.pyc
+
+# Python environment
+.venv/
+
+# Saved research from try_research.py
+saved.json
+
+# IDEs and OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Never commit secrets
+.env
+*.pem

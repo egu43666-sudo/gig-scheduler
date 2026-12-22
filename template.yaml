@@ -1,0 +1,139 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Gig scheduler demo
+
+Globals:
+  Function:
+    Runtime: python3.14
+    Architectures: [arm64]
+    CodeUri: .
+    MemorySize: 1024
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref JobsTable
+
+Resources:
+  # ---------- The front door: needs an x-api-key header ----------
+  Api:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: demo
+      Auth:
+        ApiKeyRequired: true
+        UsagePlan:
+          CreateUsagePlan: PER_API
+          Throttle:
+            RateLimit: 5
+            BurstLimit: 10
+          Quota:
+            Limit: 1000
+            Period: DAY
+
+  # ---------- The fast Lambda: starts a schedule or checks on it ----------
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: api.handler
+      Timeout: 20
+      Environment:
+        Variables:
+          WORKER_NAME: !Ref WorkerFunction
+      LoggingConfig:
+        LogGroup: !Ref ApiLogs
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobsTable
+        - LambdaInvokePolicy:
+            FunctionName: !Ref WorkerFunction
+      Events:
+        Start:
+          Type: Api
+          Properties:
+            RestApiId: !Ref Api
+            Path: /schedules
+            Method: POST
+        Check:
+          Type: Api
+          Properties:
+            RestApiId: !Ref Api
+            Path: /schedules/{id}
+            Method: GET
+
+  # ---------- The slow Lambda: runs the three agents ----------
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: worker.handler
+      Timeout: 600
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0 # never pay for the same schedule twice
+      LoggingConfig:
+        LogGroup: !Ref WorkerLogs
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref JobsTable
+        - SSMParameterReadPolicy:
+            ParameterName: gig-scheduler/anthropic-api-key
+        - Statement:
+            - Effect: Allow
+              Action: bedrock-agentcore:InvokeWebSearch
+              Resource: !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:aws:tool/web-search.v1
+
+  # ---------- The Claude connector (Java): turns Claude's tool calls into calls to the fast Lambda ----------
+  McpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: mcp
+      Runtime: java21
+      Handler: com.gigscheduler.McpHandler::handleRequest
+      Timeout: 28
+      Environment:
+        Variables:
+          API_NAME: !Ref ApiFunction
+      LoggingConfig:
+        LogGroup: !Ref McpLogs
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ApiFunction
+      Events:
+        Mcp:
+          Type: Api
+          Properties:
+            RestApiId: !Ref Api
+            Path: /mcp
+            Method: ANY
+
+  # ---------- Where results wait to be picked up ----------
+  JobsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
+  # ---------- Logs, deleted after 14 days ----------
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+  McpLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/demo/schedules
+  McpServerUrl:
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com/demo/mcp
